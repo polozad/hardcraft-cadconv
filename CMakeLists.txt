@@ -18,17 +18,38 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(OpenCASCADE REQUIRED CONFIG)
+find_package(Threads REQUIRED)       # std::async; a flag of its own on older linux
 message(STATUS "OpenCASCADE ${OpenCASCADE_VERSION} at ${OpenCASCADE_INSTALL_PREFIX}")
+
+## OCCT's own `FixShape` with one opening for our 2D curves (`pcurves_ahead`). It
+## is OCCT's code, LGPL 2.1 and not MIT like the rest: a library of its own, in
+## files of its own. It is linked in statically, which that licence allows because
+## the whole source is public: anyone can change it and link the program again.
+add_library(occt_fixshape STATIC src/occt_fixshape.cpp)
+target_include_directories(occt_fixshape PUBLIC ${OpenCASCADE_INCLUDE_DIR})
+target_link_libraries(occt_fixshape PUBLIC TKernel TKMath TKBRep TKShHealing)
 
 add_executable(hc-cadconv
   src/main.cpp
   src/convert.cpp
   src/heal.cpp
   src/oracle.cpp
+  src/outputs.cpp
   src/parts.cpp
+  src/pcurves_ahead.cpp
   src/refine.cpp
   src/repair.cpp
 )
+## Windows' segment heap: OCCT allocates by the million small blocks, and the
+## default heap costs a tenth of a big file's conversion (and serialises the
+## mesher's threads). Windows 10 2004 and later; older ones ignore the element.
+## The same file sets the process code page to UTF-8: OCCT takes every path as
+## UTF-8, and Windows hands `main` its arguments in the code page. Without it a
+## path with letters outside ASCII is not found (nor on Windows before 10 1903,
+## which ignores this one).
+if(WIN32)
+  target_sources(hc-cadconv PRIVATE src/hc-cadconv.manifest)
+endif()
 target_include_directories(hc-cadconv PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 
 ## MSVC's default is permissive: it binds a temporary to a NON-const reference,
@@ -37,6 +58,7 @@ target_include_directories(hc-cadconv PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 ## next one dies here instead of costing a CI round trip.
 if(MSVC)
   target_compile_options(hc-cadconv PRIVATE /permissive- /W3)
+  target_compile_options(occt_fixshape PRIVATE /permissive- /W3)
 endif()
 
 ## EXPLICIT toolkit list, not ${OpenCASCADE_LIBRARIES}: every linked toolkit is
@@ -46,6 +68,7 @@ endif()
 ##   TKBinXCAF the "BinXCAF" document format the reader transfers into
 ##   TKService RWGltf's image/texture types (no visualization is used)
 target_link_libraries(hc-cadconv PRIVATE
+  occt_fixshape Threads::Threads
   TKernel TKMath TKG2d TKG3d TKGeomBase TKGeomAlgo
   TKBRep TKTopAlgo TKPrim TKShHealing TKMesh
   TKXSBase TKDESTEP TKRWMesh TKDEGLTF TKService

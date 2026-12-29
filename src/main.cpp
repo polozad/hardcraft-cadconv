@@ -20,10 +20,18 @@
 #include <exception>
 #include <string>
 
+#include <OSD_Parallel.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
 
 #include "convert.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
 
 // Bump TOGETHER with the consumer's PROTOCOL and the python reference's, but
 // ONLY when an older producer would be MISREAD — changed argv, changed units,
@@ -75,6 +83,24 @@ static bool arg_bool(const char *s)
   return !(v == "0" || v == "false" || v == "off");
 }
 
+// The conversion takes every core, so it gives way: a program in use (Blender,
+// first of all) gets its time first and keeps its frame rate. An idle machine
+// converts as fast as before.
+static void share_the_machine()
+{
+#ifdef _WIN32
+  SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+#else
+  setpriority(PRIO_PROCESS, 0, 5);
+#endif
+  // The pool OCCT and we share takes its size on the first call: every logical
+  // core, unless HC_CADCONV_THREADS says less.
+  const char *n = std::getenv("HC_CADCONV_THREADS");
+  const int threads = n ? std::atoi(n) : 0;
+  if (threads > 0 && threads < OSD_Parallel::NbLogicalProcessors())
+    OSD_ThreadPool::DefaultPool(threads);
+}
+
 int main(int argc, char **argv)
 {
   // FIRST statement, before anything formats or parses a number: OCCT, our json
@@ -101,6 +127,7 @@ int main(int argc, char **argv)
   if (argc > 6)                    // absent = OFF: a consumer that does not
     opts.heal_splits = arg_bool(argv[6]);   // ask gets today's output
 
+  share_the_machine();
   try
   {
     const int n = convert(argv[1], argv[2], opts);

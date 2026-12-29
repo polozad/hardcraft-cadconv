@@ -53,6 +53,7 @@ int refine_torn(const TopoDS_Shape &body, const std::vector<TopoDS_Face> &faces,
   const double ladder[3] = {4.0, 10.0, 20.0};
   double factor = ladder[0];
   double tried = lin;
+  bool remeshed = false;            // no rung run = the first mesh still stands
   for (const double f : ladder)
   {
     factor = f;
@@ -62,6 +63,7 @@ int refine_torn(const TopoDS_Shape &body, const std::vector<TopoDS_Face> &faces,
     if (rung >= tried)
       break;
     tried = rung;
+    remeshed = true;
     BRepTools::Clean(body);         // else the mesher keeps the coarse one
     BRepMesh_IncrementalMesh(body, rung, Standard_False, ang,
                              Standard_True);
@@ -76,7 +78,7 @@ int refine_torn(const TopoDS_Shape &body, const std::vector<TopoDS_Face> &faces,
     if (!got)
       break;
   }
-  if (best_lin != lin / factor || best)
+  if (remeshed && (best_lin != lin / factor || best))
   {
     // land on the winning rung (the loop may have ended on a worse one)
     BRepTools::Clean(body);

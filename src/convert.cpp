@@ -8,7 +8,9 @@
 #include "heal.h"
 #include "json.h"
 #include "oracle.h"
+#include "outputs.h"
 #include "parts.h"
+#include "pcurves_ahead.h"
 #include "refine.h"
 #include "repair.h"
 
@@ -19,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -32,6 +35,7 @@
 #include <BRep_Tool.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Message_ProgressRange.hxx>
+#include <OSD_Parallel.hxx>
 #include <RWGltf_CafWriter.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <TColStd_IndexedDataMapOfStringString.hxx>
@@ -271,9 +275,23 @@ public:
       {
         const Handle(Standard_Transient) ent = tp->Mapped(i);
         const TopoDS_Shape sh = TransferBRep::ShapeResult(tp, ent);
-        if (sh.IsNull() || sh.ShapeType() != TopAbs_FACE)
+        if (sh.IsNull())
           continue;
-        by_tshape_[sh.TShape().get()].push_back(Entry{sh, ent});
+        if (sh.ShapeType() == TopAbs_FACE)
+        {
+          by_tshape_[sh.TShape().get()].push_back(Entry{sh, ent});
+          continue;
+        }
+        // A FACE entity whose result is not one face: the transfer's shape
+        // fixing split it in two, and neither piece had an identity (eid 0).
+        // Index each piece under the face's entity, so the pieces keep its
+        // #ident. Face entities only: a shell or a solid would claim every
+        // face it holds.
+        if (Handle(StepShape_FaceSurface)::DownCast(ent).IsNull())
+          continue;
+        for (TopExp_Explorer ex(sh, TopAbs_FACE); ex.More(); ex.Next())
+          by_tshape_[ex.Current().TShape().get()].push_back(
+              Entry{ex.Current(), ent});
       }
       catch (const Standard_Failure &)
       {
@@ -465,7 +483,13 @@ static int count_step_faces(STEPCAFControl_Reader &reader)
   }
 }
 
-static void write_uv_sidecar(const std::string &glb_path,
+static void write_sidecar(Outputs &out, const std::string &path, const Json &j)
+{
+  if (!j.write(out.stage(path)))
+    throw std::runtime_error("cannot write " + path);
+}
+
+static void write_uv_sidecar(Outputs &out, const std::string &glb_path,
                              const std::vector<UvRecord> &uv_faces)
 {
   // The glb itself carries no TEXCOORD (RWGltf writes it only for textured
@@ -495,10 +519,10 @@ static void write_uv_sidecar(const std::string &glb_path,
   }
   j.end_arr();
   j.end_obj();
-  j.write(glb_path + ".uv.json");   // absent = the channel is simply off
+  write_sidecar(out, glb_path + ".uv.json", j);
 }
 
-static void write_oracle_sidecar(const std::string &glb_path,
+static void write_oracle_sidecar(Outputs &out, const std::string &glb_path,
                                  const std::vector<FaceRecord> &faces,
                                  const std::vector<EdgeRecord> &edges,
                                  const std::vector<VertRecord> &verts,
@@ -735,7 +759,7 @@ static void write_oracle_sidecar(const std::string &glb_path,
     j.end_arr();
   }
   j.end_obj();
-  j.write(glb_path + ".oracle.json");
+  write_sidecar(out, glb_path + ".oracle.json", j);
 }
 
 int convert(const std::string &step_path, const std::string &glb_path,
@@ -745,11 +769,13 @@ int convert(const std::string &step_path, const std::string &glb_path,
   // the DECLARED header unit; unwind it on output so the glb + sidecars carry
   // the author's own magnitudes. `lin_defl` arrives in author units → OCC mm.
   HEAL_ALIAS.clear();                 // one conversion's aliases only
-  const double unit_mm = step_unit_mm(step_path);
-  ORACLE_SCALE = 1.0 / unit_mm;
-  const double lin_mm = opts.lin_defl * unit_mm;
-  std::printf("hc-cadconv: author unit = %g mm; deflection %g unit(s) = %g mm\n",
-              unit_mm, opts.lin_defl, lin_mm);
+  // the two passes over the file's TEXT run beside OCCT's own read
+  std::future<double> unit_job =
+      std::async(std::launch::async, [&] { return step_unit_mm(step_path); });
+  std::future<HealPairs> pairs_job;
+  if (opts.heal_splits)
+    pairs_job = std::async(std::launch::async,
+                           [&] { return writer_split_pairs(step_path); });
 
   // The document format string is part of the recipe, not decoration: the python
   // reference transfers into a "BinXCAF" document and reader/writer are proven
@@ -763,10 +789,16 @@ int convert(const std::string &step_path, const std::string &glb_path,
   double t_read = 0, t_transfer = 0, t_mesh = 0, t_refine = 0, t_records = 0,
          t_edges = 0, t_sidecars = 0, t_glb = 0;
 
+  compute_pcurves_ahead();          // before the reader: the first registration stays
   STEPCAFControl_Reader reader;
   reader.SetNameMode(Standard_True);   // part names -> XCAF labels (8c uses them)
   if (reader.ReadFile(step_path.c_str()) != IFSelect_RetDone)
     throw std::runtime_error("STEP read failed: " + step_path);
+  const double unit_mm = unit_job.get();
+  ORACLE_SCALE = 1.0 / unit_mm;
+  const double lin_mm = opts.lin_defl * unit_mm;
+  std::printf("hc-cadconv: author unit = %g mm; deflection %g unit(s) = %g mm\n",
+              unit_mm, opts.lin_defl, lin_mm);
   t_read = secs_since(t_mark);
   t_mark = Clock::now();
   if (!reader.Transfer(doc))
@@ -805,7 +837,7 @@ int convert(const std::string &step_path, const std::string &glb_path,
   HealResult heal;
   if (opts.heal_splits)
   {
-    const HealPairs pairs = writer_split_pairs(step_path);
+    const HealPairs pairs = pairs_job.get();
     if (!pairs.empty())
     {
       heal = heal_writer_splits(
@@ -870,8 +902,9 @@ int convert(const std::string &step_path, const std::string &glb_path,
       orc_verts.insert(orc_verts.end(), vpts.begin(), vpts.end());
       const EdgeOracle eo = edge_oracle(shape, &faces, f0, v0, &vmap);
       orc_edges.insert(orc_edges.end(), eo.recs.begin(), eo.recs.end());
-      for (size_t j = 0; j < faces.size(); ++j)
+      OSD_Parallel::For(0, static_cast<int>(faces.size()), [&](int j) {
         orc_faces[f0 + j].w = face_wires(faces[j], eo.recmap, e0);
+      });
     }
     t_edges += secs_since(t_blk);
     // only a body meant to CLOSE can be torn — a sheet body's rim is not
@@ -898,8 +931,8 @@ int convert(const std::string &step_path, const std::string &glb_path,
     t_mark = Clock::now();
     // explosion guard: floor the deflection at 2e-4 x the PART's extent — an
     // out-of-scale model must slow down to «coarser», never blow up to 42 GB
-    const double eff_lin =
-        lin_mm > defl_floor_mm(part.shape) ? lin_mm : defl_floor_mm(part.shape);
+    const double part_floor = defl_floor_mm(part.shape);
+    const double eff_lin = lin_mm > part_floor ? lin_mm : part_floor;
     if (eff_lin > lin_mm)
       std::printf("hc-cadconv: %s — deflection floored %.4g -> %.4g mm "
                   "(2e-4 x body extent)\n",
@@ -949,12 +982,40 @@ int convert(const std::string &step_path, const std::string &glb_path,
     t_refine += secs_since(t_mark);
     t_mark = Clock::now();
 
+    // every record of one face reads only that face: all of them at once, in
+    // the traversal's order; the loop below only files them
+    struct FaceWork
+    {
+      TopoDS_Face face;
+      UvRecord uv;
+      FaceRecord orc;
+      std::string sig;
+      std::vector<SeamRecord> seams;
+    };
+    std::vector<FaceWork> work;
+    for (TopExp_Explorer ex(part.shape, TopAbs_FACE); ex.More(); ex.Next())
+    {
+      work.emplace_back();
+      work.back().face = TopoDS::Face(ex.Current());
+    }
+    OSD_Parallel::For(0, static_cast<int>(work.size()), [&](int i) {
+      FaceWork &w = work[static_cast<size_t>(i)];
+      TopLoc_Location loc;
+      const Handle(Poly_Triangulation) tri =
+          BRep_Tool::Triangulation(w.face, loc);
+      if (tri.IsNull() || tri->NbTriangles() == 0)
+        return;                     // skipped below, with its report
+      w.uv = face_uv_record(w.face, tri);
+      w.orc = face_oracle(w.face, w.sig);
+      w.seams = face_seams(w.face, 0);
+    });
+
     int cur = NO_OWNER, f0 = static_cast<int>(orc_faces.size());
     std::vector<TopoDS_Face> blk;
     EdgeTally ed;                   // quantised triangle edges of THIS block
-    for (TopExp_Explorer ex(part.shape, TopAbs_FACE); ex.More(); ex.Next())
+    for (FaceWork &w : work)
     {                               // SAME order as the glb writer's primitives
-      const TopoDS_Face face = TopoDS::Face(ex.Current());
+      const TopoDS_Face &face = w.face;
       ++n_shape_faces;
       const int own = owners.empty() ? 0 : owner_of(owners, face);
       if (cur != NO_OWNER && own != cur)
@@ -982,13 +1043,16 @@ int convert(const std::string &step_path, const std::string &glb_path,
       }
       blk.push_back(face);
       tally_edges(tri, loc, ed);
-      uv_faces.push_back(face_uv_record(face, tri));
-      orc_faces.push_back(face_oracle(face, sigs, sig_order,
-                                      static_cast<int>(orc_faces.size())));
+      const int idx = static_cast<int>(orc_faces.size());
+      uv_faces.push_back(std::move(w.uv));
+      orc_faces.push_back(std::move(w.orc));
+      clone_sig(w.sig, sigs, sig_order, idx);
       orc_faces.back().eid = face_eid(eids, step_model, face);
-      const std::vector<SeamRecord> seams =
-          face_seams(face, static_cast<int>(orc_faces.size()) - 1);
-      orc_seams.insert(orc_seams.end(), seams.begin(), seams.end());
+      for (SeamRecord &s : w.seams)
+      {
+        s.face = idx;
+        orc_seams.push_back(std::move(s));
+      }
     }
     const int last = cur == NO_OWNER ? 0 : cur;
     close_block(blk, f0, block_name(part.name, last, owners), ed,
@@ -1013,6 +1077,8 @@ int convert(const std::string &step_path, const std::string &glb_path,
   }
   t_records += secs_since(t_mark);
   t_mark = Clock::now();
+
+  Outputs out;
 
   // Part sidecar: the free-shape boundaries of the SAME face traversal that
   // orders the glb primitives — contiguous blocks in primitive order. The
@@ -1041,16 +1107,16 @@ int convert(const std::string &step_path, const std::string &glb_path,
     if (n_repaired)                   // absent = none (older output)
       j.kv("repaired", n_repaired);
     j.end_obj();
-    j.write(glb_path + ".parts.json");  // absent = one merged object (old path)
+    write_sidecar(out, glb_path + ".parts.json", j);
   }
 
-  write_uv_sidecar(glb_path, uv_faces);
-  write_oracle_sidecar(glb_path, orc_faces, orc_edges, orc_verts, orc_seams,
+  write_uv_sidecar(out, glb_path, uv_faces);
+  write_oracle_sidecar(out, glb_path, orc_faces, orc_edges, orc_verts, orc_seams,
                        sigs, sig_order, heal);
   t_sidecars = secs_since(t_mark);
   t_mark = Clock::now();
 
-  RWGltf_CafWriter writer(TCollection_AsciiString(glb_path.c_str()),
+  RWGltf_CafWriter writer(TCollection_AsciiString(out.stage(glb_path).c_str()),
                           Standard_True);       // True = binary .glb
   writer.SetMergeFaces(Standard_False);         // PIN: one primitive per CAD face
   // unit-abstract: OCC mm -> AUTHOR units (mm-file: x1, metre-declared:
@@ -1064,10 +1130,16 @@ int convert(const std::string &step_path, const std::string &glb_path,
   TColStd_IndexedDataMapOfStringString file_info;
   if (!writer.Perform(doc, file_info, Message_ProgressRange()))
     throw std::runtime_error("glb write failed: " + glb_path);
+  out.publish();
   t_glb = secs_since(t_mark);
   std::printf("hc-cadconv: timing — read %.1f s, transfer %.1f s, mesh %.1f s, "
               "refine %.1f s, records %.1f s (edges %.1f s), sidecars %.1f s, "
               "glb %.1f s; total %.1f s\n", t_read, t_transfer, t_mesh, t_refine,
               t_records, t_edges, t_sidecars, t_glb, secs_since(t_start));
-  return labels.Length();
+  // every output is closed and in place: taking the document and the B-rep apart
+  // piece by piece buys nothing in a process that ends here
+  std::printf("hc-cadconv: %d free shape(s) -> %s\n", labels.Length(),
+              glb_path.c_str());
+  std::fflush(nullptr);
+  std::_Exit(0);
 }

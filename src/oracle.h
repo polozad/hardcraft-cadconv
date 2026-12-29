@@ -168,8 +168,9 @@ UvRecord face_uv_record(const TopoDS_Face &face,
                         const Handle(Poly_Triangulation) & tri);
 
 // Also feeds `sigs` with this face's clone signature (index = its primitive).
-FaceRecord face_oracle(const TopoDS_Face &face, CloneSigs &sigs,
-                       std::vector<std::string> &sig_order, int idx);
+FaceRecord face_oracle(const TopoDS_Face &face, std::string &sig);
+void clone_sig(const std::string &sig, CloneSigs &sigs,
+               std::vector<std::string> &sig_order, int idx);
 
 // `faces`/`f0` are the block's face list and its global face offset, `vmap`/`v0`
 // the block's 0-cell map and its global offset — without them `f`, `p` and `v`

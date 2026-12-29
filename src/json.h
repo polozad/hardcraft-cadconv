@@ -78,16 +78,13 @@ public:
 
   const std::string &text() const { return buf_; }
 
-  // Sidecars are optional channels: a write that fails costs the channel, never
-  // the run (the python does the same with a bare `except OSError`).
   bool write(const std::string &path) const
   {
     std::FILE *fh = std::fopen(path.c_str(), "wb");
     if (!fh)
       return false;
     const bool ok = std::fwrite(buf_.data(), 1, buf_.size(), fh) == buf_.size();
-    std::fclose(fh);
-    return ok;
+    return std::fclose(fh) == 0 && ok;
   }
 
 private:

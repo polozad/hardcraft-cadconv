@@ -29,4 +29,6 @@ OPEN CASCADE
   Most of this package is Open CASCADE Technology (LGPL-2.1), linked
   dynamically. The OCCT libraries install next to the executable as separate
   files and can be replaced with your own build. Their licence and the OCCT
-  exception are installed under the "licenses" folder.
+  exception are installed under the "licenses" folder. One small modified piece
+  of it is built into the executable; its source is in the same folder, and the
+  converter's whole source is at https://github.com/polozad/hardcraft-cadconv

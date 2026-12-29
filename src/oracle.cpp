@@ -17,6 +17,7 @@
 #include <GeomConvert_SurfToAnaSurf.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <OSD_Parallel.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -340,8 +341,7 @@ static void face_ana(const TopoDS_Face &face, GeomAbs_SurfaceType t,
   a.present = true;
 }
 
-FaceRecord face_oracle(const TopoDS_Face &face, CloneSigs &sigs,
-                       std::vector<std::string> &sig_order, int idx)
+FaceRecord face_oracle(const TopoDS_Face &face, std::string &sig)
 {
   BRepAdaptor_Surface ad(face);
   const GeomAbs_SurfaceType t = ad.GetType();
@@ -406,7 +406,7 @@ FaceRecord face_oracle(const TopoDS_Face &face, CloneSigs &sigs,
   {
     rec.a = FaceAna();             // no fit is no fact, never a lost run
   }
-  std::string sig;
+  sig.clear();
   try
   {
     sig = surf_sig(ad);
@@ -415,6 +415,12 @@ FaceRecord face_oracle(const TopoDS_Face &face, CloneSigs &sigs,
   {
     sig.clear();                    // a mute surface loses cloning, not the run
   }
+  return rec;
+}
+
+void clone_sig(const std::string &sig, CloneSigs &sigs,
+               std::vector<std::string> &sig_order, int idx)
+{
   if (!sig.empty())
   {
     auto it = sigs.find(sig);
@@ -429,7 +435,6 @@ FaceRecord face_oracle(const TopoDS_Face &face, CloneSigs &sigs,
     else
       it->second.push_back(idx);
   }
-  return rec;
 }
 
 // How densely a CURVED pcurve is sampled. 16 is `face_seams`'s count for the 3D
@@ -586,12 +591,15 @@ EdgeOracle edge_oracle(const TopoDS_Shape &shape,
     }
   }
   EdgeOracle out;
-  for (int i = 1; i <= emap.Extent(); ++i)
-  {
+  // each edge is read on its own (the B-rep is only read here); the records
+  // are collected in the map's order below
+  std::vector<EdgeRecord> recs(static_cast<size_t>(emap.Extent()));
+  std::vector<char> has(recs.size(), 0);
+  OSD_Parallel::For(1, emap.Extent() + 1, [&](int i) {
     const TopoDS_Edge edge = TopoDS::Edge(emap.FindKey(i));
     if (BRep_Tool::Degenerated(edge))
-      continue;                     // apex/seam degenerates carry no curve
-    EdgeRecord rec;
+      return;                       // apex/seam degenerates carry no curve
+    EdgeRecord &rec = recs[static_cast<size_t>(i - 1)];
     TopoDS_Vertex va, vb;
     try
     {
@@ -644,7 +652,7 @@ EdgeOracle edge_oracle(const TopoDS_Shape &shape,
     }
     catch (const Standard_Failure &)
     {
-      continue;                     // one mute edge drops one record only
+      return;                       // one mute edge drops one record only
     }
     if (has_amap)
     {
@@ -690,9 +698,14 @@ EdgeOracle edge_oracle(const TopoDS_Shape &shape,
         rec.has_v = false;
       }
     }
-    out.recs.push_back(rec);
-    out.recmap.Add(edge);
-  }
+    has[static_cast<size_t>(i - 1)] = 1;
+  });
+  for (int i = 1; i <= emap.Extent(); ++i)
+    if (has[static_cast<size_t>(i - 1)])
+    {
+      out.recs.push_back(std::move(recs[static_cast<size_t>(i - 1)]));
+      out.recmap.Add(emap.FindKey(i));
+    }
   return out;
 }
 

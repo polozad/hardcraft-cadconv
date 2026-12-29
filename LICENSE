@@ -22,11 +22,25 @@ SOFTWARE.
 
 ---
 
-This program links against Open CASCADE Technology (OCCT), which is licensed
-under the GNU Lesser General Public License version 2.1 with an additional
-exception granted by Open Cascade SAS. OCCT's licence and that exception are
-shipped with every binary package (LICENSE_LGPL_21.txt, OCCT_LGPL_EXCEPTION.txt)
-and are not covered by the MIT licence above.
+The MIT licence above does NOT cover these parts of the program:
+
+1. Open CASCADE Technology (OCCT) 7.9.3, the libraries this program links
+   against: GNU Lesser General Public License version 2.1 with an additional
+   exception granted by Open Cascade SAS. They are unmodified and lie next to
+   the executable as separate files, so you can replace them with your own build.
+   Source: https://github.com/Open-Cascade-SAS/OCCT, tag V7_9_3.
+
+2. src/occt_fixshape.cpp and src/occt_fixshape.h, the library `occt_fixshape`:
+   two functions of OCCT 7.9.3, Copyright (c) 2000-2014 OPEN CASCADE SAS, modified
+   by this project (the file lists the changes). Same licence and exception as
+   OCCT. The library is linked into the executable. To use a changed one, build
+   the program from its complete source: https://github.com/polozad/hardcraft-cadconv
+
+3. RapidJSON, compiled into OCCT's glTF library: MIT, its own notice.
+
+Every binary package carries these licences in its `licenses` folder, together
+with the source of `occt_fixshape`. You may modify the program for your own use
+and reverse engineer it to debug such modifications.
 
 RapidJSON (header-only, used by OCCT's glTF writer) is licensed under the MIT
 licence by THL A29 Limited, a Tencent company, and Milo Yip; its licence file

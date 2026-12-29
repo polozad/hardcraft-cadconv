@@ -23,7 +23,11 @@ axis?" instead of fitting a circle to triangles and hoping.
 
 It is the ingest path of [Hardcraft](https://polozad.github.io/hardcraft-docs/), a
 Blender retopology add-on, and it is useful on its own to anyone who wants CAD
-structure next to a mesh. MIT — see `LICENSE`.
+structure next to a mesh.
+
+**Licence:** MIT, except one small library: `src/occt_fixshape.cpp` and its header
+are modified Open CASCADE code under **LGPL 2.1** with the Open CASCADE exception.
+The Open CASCADE libraries next to the executable are LGPL 2.1 too. See `LICENSE`.
 
 ## Install
 
@@ -63,6 +67,9 @@ hc-cadconv --protocol
 * `refine_torn` — `1` re-meshes a body whose tessellation tore along a shared CAD
   edge, keeping the least-torn result of a fixed ladder. Sloppy exports need it;
   clean ones do not notice.
+* The conversion uses every logical core at a lowered priority, so the rest of the
+  machine stays usable. `HC_CADCONV_THREADS=<n>` in the environment lowers the
+  number of threads; the output does not depend on it.
 * `--protocol` prints one JSON line:
   `{"protocol": N, "impl": ..., "occt": ..., "caps": [...]}`.
 

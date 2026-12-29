@@ -511,12 +511,17 @@ HealResult heal_writer_splits(
     if (shape.IsNull())
       continue;
     std::map<int, TopoDS_Face> by_eid;
+    // the later pieces of a face the transfer split (they share its eid):
+    // the heal does not pair them, but carries their eid through it
+    std::vector<std::pair<int, TopoDS_Face>> pieces;
     for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
     {
       const TopoDS_Face f = TopoDS::Face(ex.Current());
       const int e = face_eid(f);
       if (e && !by_eid.count(e))
         by_eid[e] = f;
+      else if (e)
+        pieces.emplace_back(e, f);
     }
     TopTools_MapOfShape cuts;
     std::map<int, int> parent;
@@ -633,7 +638,9 @@ HealResult heal_writer_splits(
     // touched, then the rim join's copy and its own history); every body ->
     // its name
     const Handle(BRepTools_History) rh = ctx->History();
-    for (const auto &kv : by_eid)
+    std::vector<std::pair<int, TopoDS_Face>> named(by_eid.begin(), by_eid.end());
+    named.insert(named.end(), pieces.begin(), pieces.end());
+    for (const auto &kv : named)
     {
       const TopoDS_Shape &f = kv.second;
       if (rh->IsRemoved(f))

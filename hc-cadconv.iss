@@ -13,8 +13,10 @@
 ;
 ; The whole onedir folder ships: exe + the OCCT libraries as SEPARATE files.
 ; OCCT is LGPL-2.1 and `tools/cadconv/build.py` builds it Shared deliberately —
-; dynamic linking is what lets us keep our own source closed, and the libraries
+; dynamic linking keeps them out of our own code's licence, and the libraries
 ; must stay replaceable. Their licence + the OCCT exception ship alongside.
+; One modified piece of OCCT (src/occt_fixshape.cpp) is linked INTO the exe since
+; 1.2.8. LGPL allows that because the converter's whole source is public.
 ;
 ; Build:  ISCC.exe tools\cadconv\hc-cadconv.iss
 ; (payload must exist: tools\cadconv\dist\hc-cadconv\)
@@ -62,7 +64,14 @@
 ; B-spline / Bezier face (cap `analytic`; rail loft «B-spline walls» reads it).
 ; Additive: no PROTOCOL change. Builds made between 2026-11-07 and this bump
 ; emit `a` under the name 1.2.6 without the cap — the cap tells them apart.
-#define AppVersion   "1.2.7"
+; 1.2.8 (2026-12-29): twice as fast on a large file, output byte-identical (2D
+; curves projected ahead, records in parallel, the segment heap); runs below
+; normal priority. Outputs are written under temp names and moved into place, the
+; glb last: a stopped run leaves no half file. Paths with letters outside ASCII
+; work on Windows (10 1903 and later); no version before opened them. The pieces of a face the transfer splits keep their entity id
+; (fixed 2026-12-03, not released until now). Every package carries its licences.
+; No PROTOCOL change, no new channel.
+#define AppVersion   "1.2.8"
 #define Protocol     "2"
 #define AppPublisher "polozad"
 #define AppURL       "https://github.com/polozad/hardcraft-dist"
@@ -124,10 +133,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 ; the WHOLE onedir folder — copying the bare exe out of it is the classic
 ; mistake (`backend._LOADER_STATUS` exists to explain exactly that)
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; LGPL obligations travel with the binaries
-Source: "{#OcctSrc}\LICENSE_LGPL_21.txt";      DestDir: "{app}\licenses"; DestName: "OCCT-LGPL-2.1.txt"; Flags: ignoreversion
-Source: "{#OcctSrc}\OCCT_LGPL_EXCEPTION.txt";  DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#OcctSrc}\..\rapidjson\license.txt"; DestDir: "{app}\licenses"; DestName: "RapidJSON-license.txt"; Flags: ignoreversion
+; LGPL obligations travel with the binaries: `build.py --bundle` lays them out in
+; the payload's own `licenses` folder, the same on every platform
 
 [Icons]
 ; no Start-menu clutter for a tool nothing launches by hand — the add-on calls it

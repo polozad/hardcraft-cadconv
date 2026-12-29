@@ -392,6 +392,30 @@ def linux_relocate(out):
                              % (f, rc))
 
 
+def licences(out):
+    """Put every licence of the package into `licenses/`, on every platform.
+
+    LGPL asks for it with each copy of the binaries. Until 1.2.7 only the Windows
+    installer did it; the mac and linux archives went out without. The source of
+    `occt_fixshape` goes along: that part of OCCT is linked into the executable
+    and is modified, so its source has to be as easy to get as the binary.
+    """
+    own = [os.path.join(HERE, *p) for p in (("LICENSE",), ("public", "LICENSE"))]
+    occt = os.path.join(WORK, "occt-src")
+    dst = os.path.join(out, "licenses")
+    os.makedirs(os.path.join(dst, "occt_fixshape"))
+    for src, name in (
+            (next((p for p in own if os.path.isfile(p)), own[0]), "LICENSE.txt"),
+            (os.path.join(occt, "LICENSE_LGPL_21.txt"), "OCCT-LGPL-2.1.txt"),
+            (os.path.join(occt, "OCCT_LGPL_EXCEPTION.txt"), "OCCT_LGPL_EXCEPTION.txt"),
+            (os.path.join(WORK, "rapidjson", "license.txt"), "RapidJSON-license.txt"),
+            (os.path.join(HERE, "src", "occt_fixshape.cpp"),
+             "occt_fixshape/occt_fixshape.cpp"),
+            (os.path.join(HERE, "src", "occt_fixshape.h"),
+             "occt_fixshape/occt_fixshape.h")):
+        shutil.copyfile(src, os.path.join(dst, name))    # a missing one = no package
+
+
 def bundle(prefix, exe):
     """Lay the exe + the libraries it actually needs into dist/hc-cadconv/.
 
@@ -419,6 +443,7 @@ def bundle(prefix, exe):
         mac_relocate(out)
     elif sys.platform.startswith("linux"):
         linux_relocate(out)
+    licences(out)                 # after the relocation: it walks the folder
     total = sum(os.path.getsize(os.path.join(out, f)) for f in os.listdir(out))
     print("bundled %d file(s), %.1f MB -> %s"
           % (len(os.listdir(out)), total / 1e6, out))
